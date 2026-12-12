@@ -1,0 +1,104 @@
+# Pipeline CI aplikasi KRS (Pertemuan 14)
+# Urutan: unit-api jalan dulu, lalu regresi-api, e2e, dan perf-smoke paralel.
+name: CI KRS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  unit-api:
+    name: unit-api (Jest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  regresi-api:
+    name: regresi-api (Newman)
+    needs: unit-api
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Jalankan server KRS
+        run: |
+          PORT=3100 node src/server.js &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:3100/health && break
+            sleep 1
+          done
+      - name: Newman regression
+        run: npx newman run postman/krs-api.postman_collection.json --env-var baseUrl=http://localhost:3100 --reporters cli,json --reporter-json-export hasil/laporan-newman.json
+      - name: Simpan laporan Newman
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: laporan-newman
+          path: hasil/laporan-newman.json
+
+  e2e:
+    name: e2e (Playwright)
+    needs: unit-api
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Simpan laporan Playwright
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: laporan-playwright
+          path: |
+            playwright-report/
+            test-results/
+
+  perf-smoke:
+    name: perf-smoke (k6)
+    needs: unit-api
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: grafana/setup-k6-action@v1
+      - name: Jalankan server KRS
+        run: |
+          PORT=3100 node src/server.js &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:3100/health && break
+            sleep 1
+          done
+      - name: k6 smoke
+        run: k6 run -e TIPE=smoke -e BASE_URL=http://localhost:3100 perf/krs-load.js 2>&1 | tee hasil-k6.txt
+      - name: Simpan ringkasan k6
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ringkasan-k6
+          path: hasil-k6.txt
